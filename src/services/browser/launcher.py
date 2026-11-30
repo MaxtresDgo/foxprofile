@@ -2,6 +2,7 @@ import atexit
 import contextlib
 import http.client
 import json
+import re
 import subprocess
 import threading
 import urllib.error
@@ -25,6 +26,15 @@ _NOISY_PREFIXES = (
     "JavaScript error:",
     "WARNING: At least one completion condition",
 )
+
+# How both runners report a proxy with no internet (no exit IP at launch).
+_PROXY_DOWN = re.compile(r"ProxyUnreachable: no internet connection through proxy (\S+)")
+
+
+def proxy_down_message(error: str | None) -> str | None:
+    """What to check, for a launch that failed on a dead proxy; None for other errors."""
+    found = _PROXY_DOWN.match(error or "")
+    return get_string("err_launch_proxy", proxy=found[1]) if found else None
 
 
 class _LaunchResult:

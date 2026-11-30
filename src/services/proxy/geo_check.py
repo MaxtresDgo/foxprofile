@@ -99,11 +99,9 @@ def _get(url: str, proxies: dict[str, str] | None) -> Any:
 
 def _exit_ip(proxy: str | None) -> str:
     """The exit IP exactly as the runner resolves it at launch (IPv4 preferred)."""
-    from camoufox.ip import public_ip
+    from chrome_engine.geo import exit_ip
 
-    # public_ip is lru_cached for the whole process; a check must be fresh.
-    lookup = getattr(public_ip, "__wrapped__", public_ip)
-    return lookup(requests_proxy_url(proxy))
+    return exit_ip(requests_proxy_url(proxy))
 
 
 def _camoufox_geo(ip: str) -> tuple[str, str, str]:

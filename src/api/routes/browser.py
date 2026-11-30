@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from ...core.config import LAUNCH_WAIT_TIMEOUT
 from ...core.logging import get_logger
 from ...core.strings import get_string
-from ...services.browser.launcher import ProfileBusyError
+from ...services.browser.launcher import ProfileBusyError, proxy_down_message
 from ..auth import can_see, hub_store
 from ..dependencies import get_browser_launcher, get_event_bus, get_profile_manager
 from ..helpers import require_profile
@@ -117,13 +117,16 @@ def launch_browser(
     if ok:
         return LaunchResponse(success=True, message=f"Browser started for '{name}'")
     if error == "timeout":
+        # Not opened yet: it may still fail (a client took success=True as "opened").
         response.status_code = 202
         return LaunchResponse(
-            success=True,
+            success=False,
             message=f"Browser for '{name}' is still starting",
         )
     response.status_code = 502
-    return LaunchResponse(success=False, message=f"Launch failed: {error}")
+    return LaunchResponse(
+        success=False, message=proxy_down_message(error) or f"Launch failed: {error}"
+    )
 
 
 @router.post(

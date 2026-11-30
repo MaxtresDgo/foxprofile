@@ -140,6 +140,10 @@ class EngineNotInstalled(EngineError):
     pass
 
 
+class ProxyUnreachable(EngineError):
+    """No exit IP through the proxy: the proxy (or this PC) has no internet."""
+
+
 def default_sandbox() -> bool:
     # Chromium refuses to run sandboxed as root on Linux.
     if sys.platform.startswith("linux") and hasattr(os, "geteuid") and os.geteuid() == 0:
@@ -454,7 +458,15 @@ class ChromeEngine:
         try:
             return await loop.run_in_executor(None, lookup, self.bridge.url)
         except Exception as e:
+            from camoufox.exceptions import InvalidIP
+
             # Launching anyway would show the host's timezone behind the proxy.
+            if isinstance(e, InvalidIP):  # no exit IP: the proxy, or this PC, is offline
+                up = self.bridge.upstream
+                # Same wording as the Camoufox runner: the API turns it into a clear message.
+                raise ProxyUnreachable(
+                    f"no internet connection through proxy {up.host}:{up.port} ({e})"
+                ) from e
             raise EngineError(
                 f"Could not place the proxy's exit IP ({type(e).__name__}: {e}); "
                 "pin a timezone and locale or pass geoip=False"

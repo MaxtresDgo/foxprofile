@@ -13,6 +13,7 @@ sys.path.insert(
 from camoufox.async_api import AsyncCamoufox
 from camoufox.virtdisplay import VirtualDisplay
 
+from chrome_engine import geo
 from chrome_engine.proxy_bridge import ProxyBridge, Upstream
 from src.core.config import DATA_DIR, HEADLESS, RESTORE_TABS
 from src.services.browser import control, label, session, taskbar
@@ -161,10 +162,9 @@ def exit_ip(proxy_str: str) -> str:
     socks4:// proxy that resolves the lookup hosts with the machine's own
     resolver at every launch.
     """
-    from camoufox.ip import public_ip
-
     try:
-        return public_ip(requests_proxy_url(proxy_str))
+        # Gives up after two services time out: a dead proxy fails in ~30 s, not 90.
+        return geo.exit_ip(requests_proxy_url(proxy_str))
     except Exception as e:
         # The raw error is a urllib3 retry chain (class names, object addresses,
         # the lookup host); log it, but report something a user can act on.

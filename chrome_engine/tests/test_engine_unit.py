@@ -11,6 +11,7 @@ from chrome_engine.engine import (
     ChromeEngine,
     EngineError,
     EngineNotInstalled,
+    ProxyUnreachable,
     build_args,
 )
 from chrome_engine.persona import Persona, generate
@@ -173,6 +174,25 @@ def test_geo_failure_behind_a_proxy_refuses_to_launch(tmp_path, monkeypatch):
         asyncio.run(eng.start())
     # start() cleaned up the bridge it had opened.
     assert eng.bridge is None
+
+
+def test_no_exit_ip_is_reported_as_the_proxy_being_offline(tmp_path, monkeypatch):
+    from camoufox.exceptions import InvalidIP
+
+    def offline(url):
+        raise InvalidIP("two IP services in a row gave no answer within 15s")
+
+    monkeypatch.setattr(engine_mod, "lookup", offline)
+    exe = tmp_path / "chrome.exe"
+    exe.write_bytes(b"")
+    eng = ChromeEngine(tmp_path / "p", executable=exe, proxy="http://u:secret@127.0.0.1:9")
+    with pytest.raises(ProxyUnreachable, match="through proxy 127.0.0.1:9 ") as e:
+        asyncio.run(eng.start())
+    assert "secret" not in str(e.value)
+    # As the runner prints it: the API and the agent turn it into "check the proxy".
+    from src.services.browser.launcher import proxy_down_message
+
+    assert "127.0.0.1:9." in proxy_down_message(f"ProxyUnreachable: {e.value}")
 
 
 def test_geo_is_skipped_when_pinned(tmp_path, monkeypatch):

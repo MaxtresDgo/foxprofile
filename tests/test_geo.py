@@ -263,20 +263,18 @@ def test_lookups_resolve_dns_through_the_proxy(proxy, expected):
 
 
 def test_runner_looks_up_the_exit_ip_with_remote_dns(monkeypatch):
-    from camoufox import ip
-
+    from chrome_engine import geo
     from src.services.browser import runner
 
     seen = []
-    monkeypatch.setattr(ip, "public_ip", lambda proxy=None: seen.append(proxy) or "5.6.7.8")
+    monkeypatch.setattr(geo, "exit_ip", lambda proxy=None: seen.append(proxy) or "5.6.7.8")
     assert runner.exit_ip("socks5://1.2.3.4:1080") == "5.6.7.8"
     assert runner.exit_ip("") == "5.6.7.8"
     assert seen == ["socks5h://1.2.3.4:1080", None]
 
 
-def _fake_launch(monkeypatch, tmp_path, public_ip):
-    from camoufox import ip
-
+def _fake_launch(monkeypatch, tmp_path, exit_ip):
+    from chrome_engine import geo
     from src.services.browser import runner
 
     seen = {}
@@ -286,7 +284,7 @@ def _fake_launch(monkeypatch, tmp_path, public_ip):
         raise RuntimeError("stop after the launch options")
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(ip, "public_ip", public_ip)
+    monkeypatch.setattr(geo, "exit_ip", exit_ip)
     monkeypatch.setattr(runner, "AsyncCamoufox", camoufox)
     monkeypatch.setattr(runner, "load_or_create", lambda *_: {})
     # A deploy's .env may set HEADLESS=virtual; these tests must not start Xvfb.
@@ -309,10 +307,10 @@ def test_runner_passes_the_looked_up_exit_ip_as_geoip(monkeypatch, tmp_path):
 def test_dead_proxy_reports_launch_failed(monkeypatch, tmp_path, capsys):
     from camoufox.exceptions import InvalidIP
 
-    def public_ip(proxy=None):
+    def exit_ip(proxy=None):
         raise InvalidIP("Failed to get IP address")
 
-    runner, _ = _fake_launch(monkeypatch, tmp_path, public_ip)
+    runner, _ = _fake_launch(monkeypatch, tmp_path, exit_ip)
     assert asyncio.run(runner.run_browser("p", "socks5://user:pass@1.2.3.4:1080", "windows")) == 1
     out = capsys.readouterr().out
     assert (
@@ -320,6 +318,11 @@ def test_dead_proxy_reports_launch_failed(monkeypatch, tmp_path, capsys):
     )
     assert "Failed to get IP address" in out  # the raw error is still logged
     assert "user" not in out.split("LAUNCH_FAILED:", 1)[1]
+    # The API and the agent turn exactly this line into "check the proxy".
+    from src.services.browser.launcher import proxy_down_message
+
+    failed = out.split("LAUNCH_FAILED:", 1)[1].strip().splitlines()[0]
+    assert "1.2.3.4:1080." in proxy_down_message(failed)
 
 
 def test_runner_bridges_only_socks5_proxies_with_credentials():
