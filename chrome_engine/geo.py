@@ -29,14 +29,51 @@ class ExitGeo:
     country: str | None = None
 
 
+# The services camoufox.ip.public_ip asks, in its order (IPv4 first).
+_IP_SERVICES = (
+    "https://api.ipify.org",
+    "https://checkip.amazonaws.com",
+    "https://ipinfo.io/ip",
+    "https://icanhazip.com",
+    "https://ifconfig.co/ip",
+    "https://ipecho.net/plain",
+)
+
+
+def exit_ip(proxy_url: str | None) -> str:
+    """The exit IP, like camoufox.ip.public_ip, but a proxy that lets two services
+    in a row time out is down: asking all six at 15 s each took 90 s, the launcher's
+    whole wait, so the panel showed "timeout" instead of the reason."""
+    import requests
+    from camoufox.exceptions import InvalidIP
+    from camoufox.ip import validate_ip
+
+    proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
+    timeout = 15 if proxy_url else 5
+    timeouts = 0
+    error: Exception | None = None
+    for url in _IP_SERVICES:
+        try:
+            resp = requests.get(url, proxies=proxies, timeout=timeout)
+            resp.raise_for_status()
+            ip = resp.text.strip()
+            validate_ip(ip)
+            return ip
+        except requests.Timeout as e:
+            timeouts += 1
+            error = e
+            if timeouts == 2:
+                raise InvalidIP(f"two IP services in a row gave no answer within {timeout}s") from e
+        except (requests.RequestException, InvalidIP) as e:
+            error = e
+    raise InvalidIP(f"Failed to get IP address: {error}")
+
+
 def lookup(proxy_url: str | None) -> ExitGeo:
     """Exit IP and its geo, through `proxy_url` (None: this machine's own IP)."""
     from camoufox.geolocation import get_geolocation
-    from camoufox.ip import public_ip
 
-    # public_ip is lru_cached for the whole process; a launch must see the current exit.
-    fetch_ip = getattr(public_ip, "__wrapped__", public_ip)
-    ip = fetch_ip(proxy_url)
+    ip = exit_ip(proxy_url)
     geo = get_geolocation(ip)
     return ExitGeo(
         ip=ip,

@@ -170,6 +170,31 @@ def test_api_launch_answers_409_when_the_browser_appeared_meanwhile(tmp_path, mo
     assert r.json()["detail"] == "Browser already running"
 
 
+def test_api_launch_says_to_check_the_proxy_when_it_has_no_internet(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from src.api.app import create_app
+    from src.core.container import Container
+
+    monkeypatch.chdir(tmp_path)
+    container = Container()
+    client = TestClient(create_app(container), base_url="http://127.0.0.1")
+    assert client.post("/api/v1/profiles", json={"name": "p"}).status_code in (200, 201)
+    bl = container.browser_launcher
+    monkeypatch.setattr(bl, "start_thread", lambda *a, **k: True)
+    error = "ProxyUnreachable: no internet connection through proxy 203.0.113.5:8080 (timed out)"
+    monkeypatch.setattr(bl, "wait_for_launch", lambda name, timeout: (False, error))
+
+    r = client.post("/api/v1/browser/p/launch", headers={"Accept-Language": "es"})
+
+    assert r.status_code == 502
+    assert r.json() == {
+        "success": False,
+        "message": "Sin internet a través del proxy 203.0.113.5:8080. "
+        "Revisa el proxy o la conexión de esta PC.",
+    }
+
+
 def test_control_answers_when_the_browser_drops_the_connection(bl):
     """A browser closing mid-request (e.g. during a sync long-poll) is a 504, not a crash."""
     import socket

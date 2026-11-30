@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from chrome_engine.geo import GEO_LOCALE_FILE, remembered_locale
+from chrome_engine.geo import GEO_LOCALE_FILE, exit_ip, remembered_locale
 
 
 def test_first_locale_is_kept_for_the_country(tmp_path):
@@ -40,6 +40,49 @@ def test_unusable_file_is_replaced(tmp_path, content):
 def test_real_locales_are_reused(tmp_path, locale):
     remembered_locale(tmp_path, "XX", locale)
     assert remembered_locale(tmp_path, "XX", "en-US") == locale
+
+
+def _fake_services(monkeypatch, answers):
+    """requests.get answers from `answers` in order: an exception to raise or an IP."""
+    import requests
+
+    asked = []
+
+    class Resp:
+        def __init__(self, text):
+            self.text = text
+
+        def raise_for_status(self):
+            pass
+
+    def get(url, **kwargs):
+        asked.append(url)
+        answer = answers[len(asked) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return Resp(answer)
+
+    monkeypatch.setattr(requests, "get", get)
+    return asked
+
+
+def test_a_proxy_that_does_not_answer_fails_after_two_services(monkeypatch):
+    import requests
+    from camoufox.exceptions import InvalidIP
+
+    asked = _fake_services(monkeypatch, [requests.ReadTimeout()] * 6)
+    with pytest.raises(InvalidIP, match="no answer within 15s"):
+        exit_ip("http://127.0.0.1:9")
+    assert len(asked) == 2
+
+
+def test_a_service_that_fails_falls_through_to_the_next(monkeypatch):
+    import requests
+
+    answers = [requests.ReadTimeout(), requests.ConnectionError(), "not an ip", "203.0.113.7"]
+    asked = _fake_services(monkeypatch, answers)
+    assert exit_ip("http://127.0.0.1:9") == "203.0.113.7"
+    assert len(asked) == 4
 
 
 def test_same_file_name_as_the_app():

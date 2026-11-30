@@ -93,7 +93,7 @@ from src.hub.agent_auth import SignIn, pc_name  # noqa: E402
 from src.models.profile import Profile  # noqa: E402
 from src.services.browser import chrome_prefetch, cookies  # noqa: E402
 from src.services.browser import extensions as ext_files  # noqa: E402
-from src.services.browser.launcher import BrowserControlError  # noqa: E402
+from src.services.browser.launcher import BrowserControlError, proxy_down_message  # noqa: E402
 from src.services.profile import adspower  # noqa: E402
 from src.services.profile.transfer import (  # noqa: E402
     _CACHE_DIRS,
@@ -571,7 +571,7 @@ class Agent:
         say(
             get_string("agent_running", name=name)
             if ok
-            else get_string("agent_failed", name=name, error=error)
+            else get_string("agent_failed", name=name, error=proxy_down_message(error) or error)
         )
 
     def install_chrome(self, version: str) -> None:
