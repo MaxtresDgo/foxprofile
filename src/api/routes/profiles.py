@@ -10,7 +10,7 @@ from fastapi.responses import PlainTextResponse
 from ...core.config import DATA_DIR
 from ...core.logging import get_logger
 from ...core.strings import get_string
-from ...hub import army_events, conflicts, cookie_history
+from ...hub import army_events, army_status, conflicts, cookie_history
 from ...models.profile import ENGINES
 from ...services.browser import chrome_prefetch, cookies, fingerprint
 from ...services.browser.launcher import BrowserControlError, ProfileBusyError
@@ -96,7 +96,16 @@ def list_profiles(
     pm: IProfileManager = Depends(get_profile_manager),
     bl: IBrowserLauncher = Depends(get_browser_launcher),
 ) -> ProfileListResponse:
-    profiles = [profile_response(p, bl) for p in pm.list_profiles() if can_see(request, p.name)]
+    # Flagged in Army: the hub refuses non-admins its launch (browser.launch), so the
+    # panel greys out Launch and says why.
+    flagged = hub_store(request) is not None and request.state.user["role"] != "admin"
+    mirror = army_status.load() if flagged else None
+    profiles = []
+    for p in pm.list_profiles():
+        if can_see(request, p.name):
+            profiles.append(profile_response(p, bl))
+            if flagged:
+                profiles[-1].blocked = army_status.blocking(pm, p, mirror)
     return ProfileListResponse(profiles=profiles, total=len(profiles))
 
 
@@ -299,6 +308,7 @@ def delete_profile(
         store.forget_profile(name)
         cookie_history.drop(profile.uid)  # sessions: not kept for a deleted profile
         conflicts.drop(profile.uid)
+        army_events.notify("deleted", name)
     logger.info("API deleted profile: %s", name)
     bus.emit()
     return SuccessResponse(message=f"Profile '{name}' deleted")

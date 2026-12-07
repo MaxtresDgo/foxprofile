@@ -265,7 +265,11 @@ async def army_statuses(request: Request) -> None:
         raise HTTPException(status_code=400, detail="Invalid statuses") from e
     if not army_status.valid(body, request.headers.get("X-Army-Signature", ""), at):
         raise HTTPException(status_code=401, detail=get_string("err_army_token"))
-    army_status.save(items, full)
+    flagged = army_status.save(items, full)
+    container = request.app.state.container
+    if stopped := army_status.close_flagged(_launcher(request), container.hub_store, flagged):
+        logger.info("[army] flagged while open, stopped: %s", ", ".join(stopped))
+        container.event_bus.emit()
 
 
 @public_router.post("/agent-code")
@@ -767,6 +771,8 @@ SHA_HEADER = "X-Content-SHA256"
 # (the same on its retries): a copy changed since is a conflict, not replaced.
 BASE_HEADER = "X-Base-Stamp"
 UPLOAD_HEADER = "X-Upload-Id"
+# The whole ZIP's bytes, on each piece of a chunked upload.
+SIZE_HEADER = "X-Bundle-Size"
 
 
 def _zip_meta(zip_path: str) -> dict:
@@ -923,6 +929,15 @@ def _too_big() -> str:
     return get_string("err_bundle_too_big", mb=config.HUB_MAX_BUNDLE_MB)
 
 
+def _refuse_too_big(name: str, request: Request) -> HTTPException:
+    """413, remembered in the hub copy's sync.json: remote.sync_mode then opens the
+    profile light for a while, instead of asking for the whole of it on every close."""
+    hub_dir = pathlib.Path(DATA_DIR, name)
+    hub_dir.mkdir(parents=True, exist_ok=True)
+    update_meta(str(hub_dir), hub_too_big={"ts": time.time(), "by": _user(request)["name"]})
+    return HTTPException(status_code=413, detail=_too_big())
+
+
 @router.put("/bundle/{name}/part")
 async def upload_bundle_part(name: str, request: Request, offset: int = Query(ge=0)) -> dict:
     require_profile(name, request.app.state.container.profile_manager)
@@ -932,13 +947,16 @@ async def upload_bundle_part(name: str, request: Request, offset: int = Query(ge
     size = path.stat().st_size if path.exists() else 0
     if offset > size:  # a piece went missing: the agent starts over
         raise HTTPException(status_code=416, detail=get_string("err_bundle_corrupt"))
+    declared = request.headers.get(SIZE_HEADER, "")  # agents before it send none
+    if offset == 0 and declared.isdigit() and int(declared) > MAX_BUNDLE:
+        raise _refuse_too_big(name, request)
     with open(path, "r+b" if path.exists() else "wb") as f:
         f.truncate(offset)  # a retried piece replaces what its failed try left
         f.seek(offset)
         async for chunk in request.stream():
             if f.tell() + len(chunk) > MAX_BUNDLE:
                 f.truncate(0)
-                raise HTTPException(status_code=413, detail=_too_big())
+                raise _refuse_too_big(name, request)
             f.write(chunk)
         return {"size": f.tell()}
 
@@ -970,7 +988,7 @@ async def upload_bundle(
             with open(zip_path, "wb") as f:
                 async for chunk in request.stream():
                     if f.tell() + len(chunk) > MAX_BUNDLE:
-                        raise HTTPException(status_code=413, detail=_too_big())
+                        raise _refuse_too_big(name, request)
                     f.write(chunk)
                     digest.update(chunk)
             actual = digest.hexdigest()
@@ -1036,7 +1054,15 @@ async def upload_bundle(
         # (remote.sync_mode). Before light sync every upload was full.
         last_full = hub_meta.get("hub_full") or hub_meta.get("hub_upload") or {"ts": 0}
         full = last_full if light else {"by": by, "ts": now}
-        update_meta(hub_dir, hub_upload={"id": upload_id, "by": by, "ts": now}, hub_full=full)
+        # Uploads replace sync.json: the hub's own fields are written again. A whole
+        # upload that fits ends the light-only spell (remote.sync_mode).
+        too_big = hub_meta.get("hub_too_big") if light else None
+        update_meta(
+            hub_dir,
+            hub_upload={"id": upload_id, "by": by, "ts": now},
+            hub_full=full,
+            hub_too_big=too_big,
+        )
         await run_in_threadpool(_keep_cookies, profile, name, by)
         # The checked upload is this version's snapshot. Only a full one: the day's
         # last snapshot replaces the day's others, and a light one is not the profile.

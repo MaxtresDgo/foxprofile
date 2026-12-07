@@ -990,6 +990,44 @@ def test_light_sync_moves_the_sessions_and_backs_up_the_whole_profile(hub, tmp_p
     assert launch() == ("light", True)
 
 
+def test_a_profile_too_big_whole_opens_light_for_a_while(hub, tmp_path, monkeypatch):
+    """Over HUB_MAX_BUNDLE_MB it is refused at its first piece, and the hub remembers:
+    its opens go light, even with HUB_SYNC=full, until a whole upload is due again."""
+    from src.hub import routes as hub_routes
+
+    client, container, _ = hub
+    monkeypatch.setattr(config, "HUB_SYNC", "full")
+    bl = container.browser_launcher
+    ana = _login(client, "ana", "anaanaanaana")
+    client.post("/api/v1/profiles", json={"name": "shop-01"}, headers=ana)
+    bl.touch("ana", set())
+    data = pathlib.Path("camoufox_data/shop-01")
+    put = "/api/v1/hub/bundle/shop-01"
+
+    def launch():
+        client.post("/api/v1/hub/release/shop-01", headers=ana)
+        r = client.post("/api/v1/browser/shop-01/launch?wait=false", headers=ana)
+        assert r.status_code == 202, r.text
+        cmd = bl.next_command("ana")
+        return cmd.get("sync"), cmd.get("full")
+
+    assert launch() == (None, None)
+    monkeypatch.setattr(hub_routes, "MAX_BUNDLE", 1000)
+    big = {**ana, "X-Bundle-Size": "5000"}
+    assert client.put(put + "/part?offset=0", content=b"x", headers=big).status_code == 413
+    assert read_meta(str(data))["hub_too_big"]["by"] == "ana"
+    # Its light bundle goes in and the hub keeps remembering.
+    r = client.put(put, content=_light_zip("shop-01", tmp_path, "sid"), headers=ana)
+    assert r.status_code == 200, r.text
+    assert launch() == ("light", False)
+    # HUB_FULL_DAYS later it is asked for whole again; a whole one that fits ends it.
+    update_meta(str(data), hub_too_big={"ts": time.time() - config.HUB_FULL_DAYS * 86400})
+    assert launch() == (None, None)
+    r = client.put(put, content=_zip("shop-01", {"data/a": b"x"}), headers=ana)
+    assert r.status_code == 200, r.text
+    assert read_meta(str(data)).get("hub_too_big") is None
+
+
 def test_a_versions_details_name_its_facebook_session_only_with_xs(tmp_path):
     from src.hub import conflicts
 
@@ -1006,8 +1044,9 @@ def test_a_versions_details_name_its_facebook_session_only_with_xs(tmp_path):
     assert conflicts.details(str(tmp_path))["facebook"] == ""
 
 
-def test_renaming_tells_army_the_old_and_new_name(hub, monkeypatch):
-    """Army keeps status, accounts and history by name: a rename made here must reach it."""
+def test_renaming_and_deleting_tell_army(hub, monkeypatch):
+    """Army keeps status, accounts and history by name: a rename or delete made here must
+    reach it, or a new profile of the old name inherits them."""
     from src.hub import army_events
 
     client, _, admin = hub
@@ -1025,6 +1064,12 @@ def test_renaming_tells_army_the_old_and_new_name(hub, monkeypatch):
     [body] = sent
     assert body["evento"] == "renamed" and body["datos"] == ["shop-01", "shop 02"]
     message = f"renamed.{body['at']}\nshop-01\nshop 02".encode()
+    assert body["firma"] == hmac.new(ARMY_SECRET.encode(), message, hashlib.sha256).hexdigest()
+
+    assert client.delete("/api/v1/profiles/shop 02", headers=admin).status_code == 200
+    body = sent[1]
+    assert body["evento"] == "deleted" and body["datos"] == ["shop 02"]
+    message = f"deleted.{body['at']}\nshop 02".encode()
     assert body["firma"] == hmac.new(ARMY_SECRET.encode(), message, hashlib.sha256).hexdigest()
 
 

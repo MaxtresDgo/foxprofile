@@ -59,6 +59,8 @@ class ProfileResponse(BaseModel):
     chrome_version: str | None = None
     data_dir: str
     is_running: bool
+    # Hub: the Army status (or browser report) that keeps this user from launching it.
+    blocked: str | None = None
 
 
 class ProfileListResponse(BaseModel):

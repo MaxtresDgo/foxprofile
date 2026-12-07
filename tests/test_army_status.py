@@ -46,9 +46,43 @@ def test_army_status_keeps_operators_out_until_cleared(hub, monkeypatch):
     assert client.post(launch, headers=ana).status_code == 403
     # An admin still opens it (409 only because the admin has no agent online).
     assert client.post(launch, headers=admin).status_code == 409
+    # The panel greys out Launch for whoever the hub would refuse.
+    assert _blocked(client, ana) == {"shop": "codigo"}
+    assert _blocked(client, admin)["shop"] is None
 
     assert _push(client, [{"perfil": "shop", "estado": None, "at": time.time()}]).status_code == 204
+    assert _blocked(client, ana) == {"shop": None}
     assert client.post(launch, headers=ana).status_code == 202
+
+
+def _blocked(client, who):
+    profiles = client.get("/api/v1/profiles", headers=who).json()["profiles"]
+    return {p["name"]: p["blocked"] for p in profiles}
+
+
+def test_flagging_an_open_profile_stops_it_unless_an_admin_has_it(hub, monkeypatch):
+    monkeypatch.setattr(config, "ARMY_SECRET", SECRET)
+    client, container, admin = hub
+    bl = container.browser_launcher
+    ana = _login(client, "ana", "anaanaanaana")
+    for name in ("shop", "spare", "kept"):
+        client.post("/api/v1/profiles", json={"name": name}, headers=ana)
+    opens = (("ana", ana, "shop"), ("ana", ana, "spare"), ("admin@example.com", admin, "kept"))
+    for user, who, name in opens:
+        bl.touch(user, set())
+        assert (
+            client.post(f"/api/v1/browser/{name}/launch?wait=false", headers=who).status_code == 202
+        )
+        assert bl.next_command(user)["profile"]["name"] == name  # taken by the agent
+
+    flag = [{"perfil": n, "estado": "codigo", "at": time.time()} for n in ("shop", "kept")]
+    assert _push(client, flag).status_code == 204
+    assert bl.next_command("ana") == {"op": "stop", "name": "shop"}
+    assert bl.next_command("ana") is None  # "spare" is not flagged
+    assert bl.next_command("admin@example.com") is None  # an admin may keep it open
+    # Army's full list every few minutes asks no second stop while "shop" uploads.
+    assert _push(client, flag, full=True).status_code == 204
+    assert bl.next_command("ana") is None
 
 
 def test_newest_of_army_status_and_browser_report_wins(tmp_path, monkeypatch):

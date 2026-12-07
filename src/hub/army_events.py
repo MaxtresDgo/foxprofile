@@ -2,8 +2,9 @@
 socket instead of waiting for its poll. Best-effort and off the request thread: a down
 Army must never fail or slow a report. Carries no report data, only the event name;
 Army refetches through each user's own key, which keeps the hub's visibility rules.
-"renamed" carries the old and new name: Army keeps a profile's status, accounts and
-history under its name, and a rename from this panel would otherwise leave them behind."""
+"renamed" carries the old and new name, "deleted" the name: Army keeps a profile's
+status, accounts and history under its name, and a rename or delete from this panel
+would otherwise leave them behind (a new profile of that name would inherit them)."""
 
 from __future__ import annotations
 
