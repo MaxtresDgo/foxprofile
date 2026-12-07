@@ -91,6 +91,14 @@ def launch_browser(
     def _on_stop() -> None:
         bus.emit()
 
+    if hub_store(request) is not None and request.state.user["role"] != "admin":
+        from ...hub import army_status
+
+        # Flagged in Army (or reported from the browser): only an admin releases it.
+        if status := army_status.blocking(pm, profile):
+            detail = get_string("err_army_status").format(status=get_string(f"status_{status}"))
+            raise HTTPException(status_code=403, detail=detail)
+
     try:
         if hub_store(request) is not None:
             from ...hub.remote import AgentOfflineError
