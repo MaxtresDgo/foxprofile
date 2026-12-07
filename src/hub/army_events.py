@@ -1,7 +1,9 @@
 """Tell Army's backends that account reports changed, so its panel refreshes over its
 socket instead of waiting for its poll. Best-effort and off the request thread: a down
 Army must never fail or slow a report. Carries no report data, only the event name;
-Army refetches through each user's own key, which keeps the hub's visibility rules."""
+Army refetches through each user's own key, which keeps the hub's visibility rules.
+"renamed" carries the old and new name: Army keeps a profile's status, accounts and
+history under its name, and a rename from this panel would otherwise leave them behind."""
 
 from __future__ import annotations
 
@@ -18,11 +20,11 @@ from ..core.logging import get_logger
 logger = get_logger("hub.army_events")
 
 
-def signature(event: str, at: int) -> str:
-    """HMAC-SHA256 of "event.at" with ARMY_SECRET; Army checks it with FOX_HUB_SECRET."""
-    return hmac.new(
-        config.ARMY_SECRET.encode(), f"{event}.{at}".encode(), hashlib.sha256
-    ).hexdigest()
+def signature(event: str, at: int, *data: str) -> str:
+    """HMAC-SHA256 of "event.at", plus a line per data item, with ARMY_SECRET; Army
+    checks it with FOX_HUB_SECRET. Profile names cannot hold a newline."""
+    message = "\n".join([f"{event}.{at}", *data])
+    return hmac.new(config.ARMY_SECRET.encode(), message.encode(), hashlib.sha256).hexdigest()
 
 
 def _post(url: str, body: bytes) -> None:
@@ -35,10 +37,11 @@ def _post(url: str, body: bytes) -> None:
         logger.info("Army webhook %s failed: %s", url, e)
 
 
-def notify(event: str) -> None:
+def notify(event: str, *data: str) -> None:
     if not config.ARMY_SECRET or not config.ARMY_WEBHOOK_URLS:
         return
     at = int(time.time())
-    body = json.dumps({"evento": event, "at": at, "firma": signature(event, at)}).encode()
+    payload = {"evento": event, "at": at, "firma": signature(event, at, *data)}
+    body = json.dumps(payload | ({"datos": list(data)} if data else {})).encode()
     for url in config.ARMY_WEBHOOK_URLS:
         threading.Thread(target=_post, args=(url, body), daemon=True).start()

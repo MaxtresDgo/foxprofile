@@ -1004,3 +1004,33 @@ def test_a_versions_details_name_its_facebook_session_only_with_xs(tmp_path):
     assert seen["tabs"] == ["https://www.facebook.com/groups/1"]
     pack_cookies(str(tmp_path), json.dumps(fb[:1]))  # c_user without xs: logged out
     assert conflicts.details(str(tmp_path))["facebook"] == ""
+
+
+def test_renaming_tells_army_the_old_and_new_name(hub, monkeypatch):
+    """Army keeps status, accounts and history by name: a rename made here must reach it."""
+    from src.hub import army_events
+
+    client, _, admin = hub
+    sent = []
+    monkeypatch.setattr(config, "ARMY_SECRET", ARMY_SECRET)
+    monkeypatch.setattr(config, "ARMY_WEBHOOK_URLS", ["https://army.example.com/eventos"])
+    monkeypatch.setattr(army_events, "_post", lambda url, body: sent.append(json.loads(body)))
+    monkeypatch.setattr(army_events.threading, "Thread", _InlineThread)
+    client.post("/api/v1/profiles", json={"name": "shop-01"}, headers=admin)
+
+    assert client.patch("/api/v1/profiles/shop-01", json={"proxy": ""}, headers=admin).is_success
+    assert sent == []  # nothing renamed, nothing to tell
+    r = client.patch("/api/v1/profiles/shop-01", json={"name": "shop 02"}, headers=admin)
+    assert r.status_code == 200
+    [body] = sent
+    assert body["evento"] == "renamed" and body["datos"] == ["shop-01", "shop 02"]
+    message = f"renamed.{body['at']}\nshop-01\nshop 02".encode()
+    assert body["firma"] == hmac.new(ARMY_SECRET.encode(), message, hashlib.sha256).hexdigest()
+
+
+class _InlineThread:
+    def __init__(self, target, args=(), daemon=None):
+        self._run = lambda: target(*args)
+
+    def start(self):
+        self._run()

@@ -10,7 +10,7 @@ from fastapi.responses import PlainTextResponse
 from ...core.config import DATA_DIR
 from ...core.logging import get_logger
 from ...core.strings import get_string
-from ...hub import conflicts, cookie_history
+from ...hub import army_events, conflicts, cookie_history
 from ...models.profile import ENGINES
 from ...services.browser import chrome_prefetch, cookies, fingerprint
 from ...services.browser.launcher import BrowserControlError, ProfileBusyError
@@ -224,6 +224,7 @@ def update_profile(
         raise HTTPException(status_code=409, detail=get_string("err_update_failed"))
     if (store := hub_store(request)) is not None and new_name != name:
         store.rename_profile(name, new_name)
+        army_events.notify("renamed", name, new_name)
     if new_build != profile.chrome_version:
         chrome_prefetch.move_to(pm, new_name, new_build)
     if "number" in supplied or "remark" in supplied:
