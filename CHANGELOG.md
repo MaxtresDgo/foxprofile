@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Thay đổi
+- Hub liên kết với Army: profile có trạng thái trong Army (Bị vô hiệu hoá, Bị tạm ngưng, Xem xét, Mã) hoặc báo cáo mới nhất từ trình duyệt thì người không phải admin không mở được, kể cả từ panel của Fox. Army gửi trạng thái tới `POST /hub/army-statuses`, ký HMAC bằng `FOXPROFILE_ARMY_SECRET`; admin bỏ trạng thái trong Army để mở khoá.
 - Mở profile thất bại vì proxy không có internet (không tra được IP ra) giờ báo rõ trên cả hai engine: "Không có internet qua proxy {host:port}. Hãy kiểm tra proxy hoặc kết nối mạng của máy này." theo ngôn ngữ của người gọi (web panel, MCP, ứng dụng dùng API) và trong console của agent, thay vì lỗi thô `LAUNCH_FAILED: EngineError: Could not place the proxy's exit IP (...)`.
 - `POST /browser/{name}/launch`: khi hết thời gian chờ mà trình duyệt vẫn đang khởi động, phản hồi vẫn là 202 nhưng giờ có `success: false` (trước đây `true`): trình duyệt chưa mở và vẫn có thể thất bại. Hãy theo dõi `GET /browser/{name}/status`.
 - Khi proxy không phản hồi, mở profile (cả Camoufox và Chrome) báo lỗi sau khoảng 30 giây (hai dịch vụ tra IP liên tiếp không trả lời trong 15 giây) thay vì thử cả sáu dịch vụ trong 90 giây. 90 giây đúng bằng thời gian agent chờ khởi động, nên trước đây panel chỉ thấy "timeout" và lý do thật (`Could not place the proxy's exit IP`) đến sau đó.

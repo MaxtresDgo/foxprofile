@@ -66,7 +66,7 @@ from ..services.profile.transfer import (
     swap_in,
     update_meta,
 )
-from . import agent_code, conflicts, cookie_history, installers, platform_auth
+from . import agent_code, army_status, conflicts, cookie_history, installers, platform_auth
 from .remote import POLL_WAIT
 from .store import HubError
 
@@ -250,6 +250,22 @@ def new_agent_code(request: Request) -> dict:
 
 class AgentCode(BaseModel):
     code: str = Field(max_length=100)
+
+
+@public_router.post("/army-statuses", status_code=204)
+async def army_statuses(request: Request) -> None:
+    """Army's profile statuses (army_status.py), signed with the shared secret."""
+    body = await request.body()
+    try:
+        data = json.loads(body)
+        at, items, full = float(data["at"]), list(data["estados"]), bool(data.get("full"))
+        if not all(isinstance(i, dict) and isinstance(i.get("perfil"), str) for i in items):
+            raise ValueError
+    except (ValueError, KeyError, TypeError) as e:
+        raise HTTPException(status_code=400, detail="Invalid statuses") from e
+    if not army_status.valid(body, request.headers.get("X-Army-Signature", ""), at):
+        raise HTTPException(status_code=401, detail=get_string("err_army_token"))
+    army_status.save(items, full)
 
 
 @public_router.post("/agent-code")

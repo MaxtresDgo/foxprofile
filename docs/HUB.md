@@ -280,6 +280,8 @@ Army (`/perfiles-users` y `/perfiles-admin`) abre los perfiles en nombre de cada
 
 Con esa clave Army también lee `GET /accounts` (red y usuario de las cuentas de cada perfil que ve, sin contraseña ni 2FA) para mostrarlas en sus tarjetas, y pide *Iniciar sesión* en una de ellas (`POST /profiles/{name}/accounts/{id}/login`): el hub llena el formulario de ese sitio en el perfil abierto, con la contraseña y el código 2FA, sin que ninguno salga del hub y su agente. Las demás rutas de cuentas (ver la contraseña o el 2FA, crear, editar o borrar cuentas) siguen cerradas a toda clave personal, la de Army incluida.
 
+Los estados que Army pone a los perfiles (Inhabilitado, Suspendido, Revisión, Código) también frenan al hub: Army manda cada cambio, y la lista completa cada 5 minutos, a `POST /hub/army-statuses` (firmado con HMAC-SHA256 del cuerpo y `FOXPROFILE_ARMY_SECRET`, cabecera `X-Army-Signature`; el hub guarda la copia en `army_status.json`). Quien no es admin no puede abrir un perfil con estado desde ningún lado (panel de Fox, MCP o Army): cuenta el de Army o, si es más nuevo, el último reporte del navegador. Lo libera un admin quitándole el estado en Army.
+
 Sin `FOXPROFILE_ARMY_SECRET` la vinculación está apagada. Quien tiene el secreto puede abrir sesión como cualquiera en el hub: cada hub lleva el suyo (dev ≠ prod) y solo lo conocen los back de Army que deben poder vincularse con él. Para asignar perfiles a quien todavía no entró al hub, un admin crea la cuenta con `PUT /hub/users/{correo}` (si ya existe, conserva su rol).
 
 ## Visor remoto, cookies y MCP
