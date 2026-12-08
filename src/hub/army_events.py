@@ -30,9 +30,10 @@ def signature(event: str, at: int, *data: str) -> str:
 
 def _post(url: str, body: bytes) -> None:
     try:
-        request = urllib.request.Request(
-            url, data=body, headers={"Content-Type": "application/json"}, method="POST"
-        )
+        # Named, as in platform_auth: Cloudflare in front of Army answers 403 (error
+        # 1010) to Python-urllib's default User-Agent, and Army then only polls.
+        headers = {"Content-Type": "application/json", "User-Agent": "FoxProfile-Hub"}
+        request = urllib.request.Request(url, data=body, headers=headers, method="POST")
         urllib.request.urlopen(request, timeout=5).close()
     except Exception as e:  # noqa: BLE001 - any failure only costs Army its instant refresh
         logger.info("Army webhook %s failed: %s", url, e)
