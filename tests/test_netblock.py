@@ -33,3 +33,4 @@ def test_the_page_says_which_network_and_why():
     assert "Facebook de este perfil está en Revisión" in page
     assert "Perfiles está revisando esta cuenta" in page
     assert "data-fox-blocked" in page
+    assert "width=device-width" in page  # readable on phone profiles too

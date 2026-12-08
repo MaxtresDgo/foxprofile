@@ -73,11 +73,14 @@ def page_html(platform: str, status: str) -> str:
     title, body = html.escape(title), html.escape(body)
     return (
         "<!doctype html><html data-fox-blocked><head><meta charset='utf-8'>"
+        # without it a phone profile lays the page out 980px wide and shrinks the text
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         f"<title>{title}</title><style>"
         "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
-        "background:#14121c;color:#f2f0f7;font:16px/1.5 system-ui,sans-serif}"
-        "main{max-width:34rem;padding:2rem;border-radius:16px;background:#221e30;"
-        "border:1px solid #5b3fa8}h1{font-size:1.4rem;margin:0 0 .75rem}p{margin:0;color:#cfc9de}"
+        "background:#14121c;color:#f2f0f7;font:19px/1.55 system-ui,sans-serif}"
+        "main{max-width:36rem;margin:1.25rem;padding:2rem;border-radius:16px;background:#221e30;"
+        "border:1px solid #5b3fa8}h1{font-size:1.6rem;line-height:1.3;margin:0 0 1rem}"
+        "p{margin:0;color:#cfc9de}"
         f"</style></head><body><main><h1>{title}</h1><p>{body}</p></main></body></html>"
     )
 
