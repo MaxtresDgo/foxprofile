@@ -115,8 +115,10 @@ class NetBlock:
         """Close these networks ({platform: status}) and reopen the rest. The tabs
         open on a network that was not closed before close, and one tab shows why."""
         blocked = {p: s for p, s in (blocked or {}).items() if p in DOMAINS}
-        new = blocked.keys() - self.blocked.keys()
-        self.blocked = blocked
+        old, self.blocked = self.blocked, blocked
+        new = blocked.keys() - old.keys()
+        # Released, or closed with another status: tabs on it show the notice.
+        changed = {p for p in old if old[p] != blocked.get(p)}
         if self._pattern is not None:
             await self._context.unroute(self._pattern, self._route)
             self._pattern = None
@@ -135,6 +137,11 @@ class NetBlock:
             for page in closing:
                 with contextlib.suppress(Exception):
                     await page.close()
+        # Reloaded, they open the network again or say the new status by themselves.
+        for page in self._context.pages:
+            if not page.is_closed() and platform_of(page.url) in changed:
+                with contextlib.suppress(Exception):
+                    await page.reload(wait_until="commit")
         return {"blocked": sorted(blocked), "closed": len(closing)}
 
     async def _route(self, route: Any) -> None:
