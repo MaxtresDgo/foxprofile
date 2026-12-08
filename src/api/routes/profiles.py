@@ -105,7 +105,7 @@ def list_profiles(
         if can_see(request, p.name):
             profiles.append(profile_response(p, bl))
             if flagged:
-                profiles[-1].blocked = army_status.blocking(pm, p, mirror)
+                profiles[-1].blocked = army_status.blocks(pm, p, mirror)[0]
     return ProfileListResponse(profiles=profiles, total=len(profiles))
 
 

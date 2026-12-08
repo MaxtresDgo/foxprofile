@@ -21,6 +21,7 @@ from src.core import config
 from src.core.container import Container
 from src.core.strings import get_string
 from src.hub import platform_auth
+from src.hub import routes as hub_routes
 from src.hub.store import HubStore
 from src.services.browser.launcher import BrowserControlError
 from src.services.profile import snapshots
@@ -101,6 +102,39 @@ def test_login_checks_the_access_permission_itself(hub, monkeypatch, permisos, s
     assert r.status_code == status, r.text
     if role:
         assert r.json()["role"] == role
+
+
+def test_wrong_passwords_are_capped_per_client_ip(hub, monkeypatch):
+    """The platform only sees the hub's address, so the hub counts wrong passwords
+    per client IP itself and stops asking the platform once there are too many."""
+    client, _, _ = hub
+    asked = []
+
+    def platform(email, password):
+        asked.append(email)
+        return _platform_login(email, password)
+
+    monkeypatch.setattr(platform_auth, "authenticate", platform)
+    monkeypatch.setattr(hub_routes, "_login_fails", {})
+    login, sweeper = "/api/v1/hub/login", {"CF-Connecting-IP": "203.0.113.7"}
+    for i in range(hub_routes.LOGIN_FAILS):
+        r = client.post(
+            login, json={"email": f"u{i}@example.com", "password": "x"}, headers=sweeper
+        )
+        assert r.status_code == 401
+    # Not even the right password gets through from there, and the platform is not asked.
+    r = client.post(login, json={"email": "ana", "password": "anaanaanaana"}, headers=sweeper)
+    assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
+    assert len(asked) == hub_routes.LOGIN_FAILS
+    # Everyone else still signs in, and a missing permission is not a wrong password.
+    other = {"CF-Connecting-IP": "198.51.100.2"}
+    for _ in range(hub_routes.LOGIN_FAILS + 1):
+        r = client.post(
+            login, json={"email": "eve@example.com", "password": "eve-pass"}, headers=other
+        )
+        assert r.status_code == 403
+    r = client.post(login, json={"email": "ana", "password": "anaanaanaana"}, headers=other)
+    assert r.status_code == 200
 
 
 def _zip(name, files):

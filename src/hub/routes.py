@@ -28,6 +28,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import math
 import os
 import pathlib
 import secrets
@@ -97,13 +98,46 @@ class LoginBody(BaseModel):
     password: str
 
 
+# Wrong passwords per client IP. The platform caps them per IP too, but it only ever
+# sees the hub's address: without this, one script sweeping emails through the hub
+# either locks everybody out of the hub or slips past that cap.
+# shortcut: in memory, fine for the hub's single process (like _army_used below).
+LOGIN_FAILS = 30
+LOGIN_WINDOW = 15 * 60
+_login_fails: dict[str, list[float]] = {}
+_login_lock = threading.Lock()
+
+
+def _client_ip(request: Request) -> str:
+    """Cloudflare rewrites CF-Connecting-IP on every request it forwards; a request
+    without it did not come through Cloudflare and is counted by its socket address."""
+    return request.headers.get("cf-connecting-ip") or getattr(request.client, "host", "")
+
+
 @public_router.post("/login")
 def login(body: LoginBody, request: Request) -> dict:
     """Checks the credentials with the identity platform, then opens a hub session;
     the platform's permissions decide the role on every sign-in."""
+    ip, now = _client_ip(request), time.time()
+    with _login_lock:
+        for key in [k for k, v in _login_fails.items() if now - v[-1] >= LOGIN_WINDOW]:
+            del _login_fails[key]
+        recent = [t for t in _login_fails.get(ip, []) if now - t < LOGIN_WINDOW]
+        if recent:
+            _login_fails[ip] = recent
+        if len(recent) >= LOGIN_FAILS:
+            wait = int(recent[0] + LOGIN_WINDOW - now) + 1
+            raise HTTPException(
+                status_code=429,
+                detail=get_string("err_login_wait", minutes=math.ceil(wait / 60)),
+                headers={"Retry-After": str(wait)},
+            )
     try:
         user = platform_auth.authenticate(body.email, body.password)
     except platform_auth.LoginError as e:
+        if e.status == 401:
+            with _login_lock:
+                _login_fails.setdefault(ip, []).append(time.time())
         raise HTTPException(status_code=e.status, detail=str(e)) from e
     return _sign_in(request, user)
 
@@ -259,17 +293,26 @@ async def army_statuses(request: Request) -> None:
     try:
         data = json.loads(body)
         at, items, full = float(data["at"]), list(data["estados"]), bool(data.get("full"))
-        if not all(isinstance(i, dict) and isinstance(i.get("perfil"), str) for i in items):
+        if not all(
+            isinstance(i, dict)
+            and isinstance(i.get("perfil"), str)
+            and isinstance(i.get("redes", []), list)
+            for i in items
+        ):
             raise ValueError
     except (ValueError, KeyError, TypeError) as e:
         raise HTTPException(status_code=400, detail="Invalid statuses") from e
     if not army_status.valid(body, request.headers.get("X-Army-Signature", ""), at):
         raise HTTPException(status_code=401, detail=get_string("err_army_token"))
     flagged = army_status.save(items, full)
-    container = request.app.state.container
-    if stopped := army_status.close_flagged(_launcher(request), container.hub_store, flagged):
+    container, bl = request.app.state.container, _launcher(request)
+    stopped = army_status.close_flagged(bl, container.hub_store, flagged)
+    if stopped:
         logger.info("[army] flagged while open, stopped: %s", ", ".join(stopped))
         container.event_bus.emit()
+    # The others open get their closed networks again (each push, full ones too).
+    running = bl.running_profile_names() - set(stopped)
+    army_status.push_networks(bl, container.hub_store, container.profile_manager, running)
 
 
 @public_router.post("/agent-code")

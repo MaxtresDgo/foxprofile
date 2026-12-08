@@ -25,6 +25,7 @@ from chrome_engine import geo
 from chrome_engine.engine import ChromeEngine
 from src.core.config import DATA_DIR, HEADLESS, RESTORE_TABS
 from src.services.browser import control, label, session
+from src.services.browser.netblock import NetBlock
 from src.services.browser.process import extension_dirs
 from src.services.browser.runner import open_tabs, snapshot_tabs
 
@@ -113,6 +114,9 @@ async def run_browser(
     try:
         for warning in engine.warnings:
             _say(f"Warning: {warning}")
+        # Before any tab opens: a saved tab of a closed network shows why instead.
+        block = NetBlock(context)
+        await block.set(tag["blocked"])
         restored = await open_tabs(context, profile_dir, tag, asyncio.ensure_future(_place(engine)))
         if restored:
             _say(f"Restored {restored} tab(s)")
@@ -132,7 +136,7 @@ async def run_browser(
         context.on("close", lambda _: close_event.set())
 
         phone = engine.persona is not None and engine.persona.platform == "android"
-        control_runner, port, token = await control.serve(context, touch=phone)
+        control_runner, port, token = await control.serve(context, touch=phone, block=block)
         # CONTROL must precede BROWSER_STARTED (see the Camoufox runner).
         _say(f"CONTROL:{port}:{token}")
         _say("BROWSER_STARTED")

@@ -19,6 +19,7 @@ from src.core.config import DATA_DIR, HEADLESS, RESTORE_TABS
 from src.services.browser import control, label, session, taskbar
 from src.services.browser import display as xvfb
 from src.services.browser.fingerprint import load_or_create
+from src.services.browser.netblock import NetBlock
 from src.services.browser.process import extension_dirs
 from src.services.proxy.geo_check import requests_proxy_url
 from src.utils.proxy_parser import parse_proxy
@@ -283,6 +284,9 @@ async def run_browser(
             launch_config["virtual_display"] = display.get()
             xvfb.record(display.proc.pid, launch_config["virtual_display"])
         async with AsyncCamoufox(**launch_config) as context:
+            # Before any tab opens: a saved tab of a closed network shows why instead.
+            block = NetBlock(context)
+            await block.set(tag["blocked"])
             restored = await open_tabs(context, profile_dir, tag, place_job)
             if restored:
                 _safe_print(f"Restored {restored} tab(s)")
@@ -302,7 +306,7 @@ async def run_browser(
             context.on("page", watch)
             context.on("close", lambda: close_event.set())
 
-            control_runner, port, token = await control.serve(context)
+            control_runner, port, token = await control.serve(context, block=block)
             # CONTROL must precede BROWSER_STARTED: the launcher reports the
             # profile ready on BROWSER_STARTED and callers may control it at once.
             _safe_print(f"CONTROL:{port}:{token}")

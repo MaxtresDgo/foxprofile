@@ -76,8 +76,10 @@ class Container:
             return submit_report(pm, profile.name, body, "")
 
     def _details(self, profile, group: str | None, role: str = "admin") -> dict:
-        """The start page's group and accounts (no secrets; a locked store shows none)
-        and the statuses the extension offers. Outside the hub there is one user, an admin."""
+        """The start page's group and accounts (no secrets; a locked store shows none),
+        the statuses the extension offers and, for a non-admin, the networks closed in
+        Army (netblock.py). Outside the hub there is one user, an admin."""
+        from ..hub import army_status
         from ..services.browser import label
         from ..services.profile.reports import statuses_for
 
@@ -85,7 +87,12 @@ class Container:
             accounts = self.profile_manager.accounts.list(profile.name)
         except Exception:
             accounts = []
-        return {**label.details(group, accounts), "report_statuses": statuses_for(role)}
+        blocked = {} if role == "admin" else army_status.blocks(self.profile_manager, profile)[1]
+        return {
+            **label.details(group, accounts),
+            "report_statuses": statuses_for(role),
+            "blocked": blocked,
+        }
 
     @property
     def extensions(self):

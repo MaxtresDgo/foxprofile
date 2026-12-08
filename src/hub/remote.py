@@ -94,6 +94,8 @@ class RemoteLauncher:
         # Group and accounts for the start page (label.details()) and what the
         # launching user may report, sent the same way.
         self.details: Callable[[Profile, str], dict] = lambda profile, user: {}
+        # The closed networks army_status last delivered to each open profile.
+        self.closed_networks: dict[str, dict[str, str]] = {}
 
     # --- hub side --------------------------------------------------------------
 
