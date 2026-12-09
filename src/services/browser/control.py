@@ -140,8 +140,10 @@ def _truncate(text: str, limit: int) -> tuple[str, bool]:
 class PageController:
     """Executes control actions against a Playwright BrowserContext."""
 
-    def __init__(self, context: Any, touch: bool = False) -> None:
+    def __init__(self, context: Any, touch: bool = False, block: Any = None) -> None:
         self._context = context
+        # The networks closed for this profile (netblock.NetBlock); the hub sets them.
+        self._block = block
         # A phone persona turns the mouse into a finger (ChromeEngine._phone), and
         # Playwright's mouse then waits forever for its own events: tap instead.
         self._touch = touch
@@ -448,6 +450,12 @@ class PageController:
         """The live session's cookies, for the hub agent's checkpoints."""
         return await self._context.cookies()
 
+    async def block(self, blocked: dict[str, str]) -> dict[str, Any]:
+        """Close these networks ({platform: status}) and reopen the others."""
+        if self._block is None:
+            raise ControlError("This browser cannot close networks")
+        return await self._block.set(blocked)
+
     async def quit(self) -> dict[str, Any]:
         """Close the browser the way its window does, so it writes its cookies to disk."""
         await self._context.close()
@@ -548,6 +556,7 @@ class PageController:
         "replay",
         "arrange",
         "cookies",
+        "block",
         "quit",
     )
 
@@ -584,11 +593,12 @@ def build_app(controller: PageController, token: str) -> web.Application:
     return app
 
 
-async def serve(context: Any, touch: bool = False) -> tuple[web.AppRunner, int, str]:
-
+async def serve(
+    context: Any, touch: bool = False, block: Any = None
+) -> tuple[web.AppRunner, int, str]:
     """Start the control server for a context. Returns (runner, port, token)."""
     token = secrets.token_urlsafe(24)
-    controller = PageController(context, touch)
+    controller = PageController(context, touch, block)
     runner = web.AppRunner(build_app(controller, token), access_log=None)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)

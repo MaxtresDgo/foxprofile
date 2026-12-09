@@ -1,5 +1,8 @@
+import json
 import pathlib
 import subprocess
+
+from src.services.browser.netblock import DOMAINS
 
 
 def test_popup_recognizes_only_official_social_domains():
@@ -26,6 +29,31 @@ def test_popup_recognizes_only_official_social_domains():
       ]) assert.equal(ctx.platformFor(url), expected, url);
     """,
             str(source),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_popup_and_the_browser_share_the_networks():
+    """A report closes its network in the browser (netblock.py): both must agree on
+    which domains belong to it."""
+    source = pathlib.Path(__file__).resolve().parents[1] / "src/web/account-report/popup.js"
+    cases = [[f"https://www.{d}/", p] for p, domains in DOMAINS.items() for d in domains]
+    subprocess.run(
+        [
+            "node",
+            "-e",
+            r"""
+      const fs = require('fs'), vm = require('vm'), assert = require('assert/strict');
+      const ctx = { URL, fetch: () => new Promise(() => {}) };
+      vm.createContext(ctx);
+      vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
+      for (const [url, expected] of JSON.parse(process.argv[2])) assert.equal(ctx.platformFor(url), expected, url);
+    """,
+            str(source),
+            json.dumps(cases),
         ],
         check=True,
         capture_output=True,

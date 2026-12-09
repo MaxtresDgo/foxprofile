@@ -1147,9 +1147,10 @@ class Agent:
         trace(name, "upload.start", pc=self.identity["pc"], user=self.hub.user)
         self._pack_cookies(name, local, unexpected)
         upload_id = secrets.token_hex(8)  # the same on every retry of this sync
+        light = None  # as it was opened; True once the hub refuses it whole
         while True:
             try:
-                done = self._upload(name, local, upload_id)
+                done = self._upload(name, local, upload_id, light)
                 if done.get("conflict"):
                     # Both versions are on the hub now; this one is not the hub's copy.
                     trace(name, "upload.conflict", warn=True, kept=done["conflict"])
@@ -1164,9 +1165,16 @@ class Agent:
                 return
             except urllib.error.HTTPError as e:
                 trace(name, "upload.http_error", warn=True, code=e.code)
-                if e.code in (400, 404, 409):
-                    # Deleted on the hub, or someone else holds it now: keep the
-                    # local copy for an admin to recover by hand.
+                if e.code == 413 and not light:
+                    # Bigger than FOXPROFILE_HUB_MAX_BUNDLE_MB whole: its sessions,
+                    # fingerprint and sites' storage go now as a light bundle; the rest
+                    # stays on this PC and the hub keeps its last whole copy.
+                    say(get_string("agent_upload_light_instead", name=name))
+                    light = True
+                    continue
+                if e.code in (400, 404, 409, 413):
+                    # Deleted on the hub, someone else holds it now, or too big even
+                    # light: keep the local copy for an admin to recover by hand.
                     say(get_string("agent_upload_refused", name=name, code=e.code, path=local))
                     return
                 # 401 included: retried with the new key once the operator signs in again.
@@ -1176,12 +1184,16 @@ class Agent:
                 say(get_string("agent_upload_retry", name=name, error=e))
             time.sleep(RETRY_SECONDS)
 
-    def _upload(self, name: str, local: pathlib.Path, upload_id: str = "") -> dict:
+    def _upload(
+        self, name: str, local: pathlib.Path, upload_id: str = "", light: bool | None = None
+    ) -> dict:
         """Send the profile's data; the hub's answer: its copy's new `stamp`, or the
-        `conflict` it was kept as when the hub's copy changed since this one began."""
+        `conflict` it was kept as when the hub's copy changed since this one began.
+        `light` True sends the light bundle whatever the open was."""
         meta = read_meta(str(local))
         sync = meta.get("sync") or {}
-        light = bool(sync.get("light")) and not sync.get("full")  # how it was opened
+        if light is None:
+            light = bool(sync.get("light")) and not sync.get("full")  # how it was opened
         with tempfile.TemporaryDirectory() as tmp:
             ok, zip_path = export_to_zip(Profile(name=name), str(local), tmp, True, light)
             if not ok:
@@ -1192,6 +1204,7 @@ class Agent:
             if base := meta.get("base_stamp"):
                 sha |= {"X-Base-Stamp": base, "X-Upload-Id": upload_id or secrets.token_hex(8)}
             size = os.path.getsize(zip_path)
+            raw["X-Bundle-Size"] = str(size)  # a hub refuses a too big one at its first piece
             parts = -(-size // PART_BYTES)
             digest = sha["X-Content-SHA256"][:16]
             trace(name, "upload.bundle", light=light, bytes=size, parts=parts, sha256=digest)

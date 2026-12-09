@@ -33,12 +33,16 @@ AGENT_TIMEOUT = POLL_WAIT + 15
 def sync_mode(profile_dir: str) -> dict:
     """How the agent moves this profile (config.HUB_SYNC), sent with its commands:
     light, with `full` when its last full upload is HUB_FULL_DAYS old. Before light
-    sync every upload was full, so the last one counts when there is no hub_full."""
-    if config.HUB_SYNC != "light":
-        return {}
+    sync every upload was full, so the last one counts when there is no hub_full.
+    A profile the hub refused whole (hub_too_big: over HUB_MAX_BUNDLE_MB) goes light
+    even with HUB_SYNC=full, until a whole upload is due again (HUB_FULL_DAYS, at
+    least a day): zipping gigabytes on each close only to be refused helps nobody."""
     meta = read_meta(profile_dir)
-    last = (meta.get("hub_full") or meta.get("hub_upload") or {}).get("ts") or 0
     days = config.HUB_FULL_DAYS
+    refused = (meta.get("hub_too_big") or {}).get("ts") or 0
+    if config.HUB_SYNC != "light" and time.time() - refused >= max(days, 1) * 86400:
+        return {}
+    last = max((meta.get("hub_full") or meta.get("hub_upload") or {}).get("ts") or 0, refused)
     return {"sync": "light", "full": bool(days) and time.time() - last >= days * 86400}
 
 
@@ -90,6 +94,8 @@ class RemoteLauncher:
         # Group and accounts for the start page (label.details()) and what the
         # launching user may report, sent the same way.
         self.details: Callable[[Profile, str], dict] = lambda profile, user: {}
+        # The closed networks army_status last delivered to each open profile.
+        self.closed_networks: dict[str, dict[str, str]] = {}
 
     # --- hub side --------------------------------------------------------------
 

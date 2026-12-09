@@ -222,3 +222,13 @@ def test_saved_reports_and_reviews_tell_army(client, monkeypatch):
     assert set(body) == {"evento", "at", "firma"}
     assert client.post(base + "/" + "a" * 32 + "/review").status_code == 200
     assert wait_for(2) == 2
+
+
+def test_the_army_webhook_names_itself(monkeypatch):
+    """Cloudflare in front of Army refuses Python-urllib's default User-Agent."""
+    from src.hub import army_events
+
+    seen = []
+    monkeypatch.setattr(army_events.urllib.request, "urlopen", lambda r, timeout: seen.append(r))
+    army_events._post("https://army.test/perfiles/fox/eventos", b"{}")
+    assert seen[0].get_header("User-agent") == "FoxProfile-Hub"

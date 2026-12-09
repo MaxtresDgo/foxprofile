@@ -248,6 +248,56 @@ def test_copies_of_another_account_or_unused_go(tmp_path, monkeypatch):
     assert not (a.cache_root / "p1").exists()
 
 
+def _big_profile(tmp_path, monkeypatch, hub_takes_light):
+    """An agent closing p1 on a hub that refuses it whole (413); the light flags it
+    was sent with."""
+    a = _agent(tmp_path, monkeypatch)
+    a.data_root, a.cache_root = tmp_path / "data", tmp_path / "cache"
+    (a.data_root / "p1").mkdir(parents=True)
+    (a.data_root / "p1" / "cookies.sqlite").write_text("sessions")
+    monkeypatch.setattr(a, "_pack_cookies", lambda *args: None)
+    monkeypatch.setattr(agent.time, "sleep", lambda s: pytest.fail("waited to retry a 413"))
+    sent = []
+
+    def upload(name, local, upload_id="", light=None):
+        sent.append(light)
+        if light and hub_takes_light:
+            return {"stamp": "s2"}
+        raise agent.urllib.error.HTTPError("u", 413, "too big", {}, None)
+
+    monkeypatch.setattr(a, "_upload", upload)
+    monkeypatch.setattr(a, "_cache_put", lambda name, local, stamp: sent.append(stamp))
+    a._sync_now("p1")
+    return a, sent
+
+
+def test_a_profile_too_big_for_the_hub_sends_its_light_bundle(tmp_path, monkeypatch):
+    a, sent = _big_profile(tmp_path, monkeypatch, hub_takes_light=True)
+    assert sent == [None, True, "s2"]  # kept here under the hub's stamp, as synced
+
+
+def test_a_profile_too_big_even_light_is_kept_and_not_resent(tmp_path, monkeypatch):
+    a, sent = _big_profile(tmp_path, monkeypatch, hub_takes_light=False)
+    assert sent == [None, True] and (a.data_root / "p1" / "cookies.sqlite").exists()
+
+
+def test_each_piece_says_how_big_the_whole_bundle_is(tmp_path, monkeypatch):
+    a = _agent(tmp_path, monkeypatch)
+    local = tmp_path / "data" / "p1"
+    local.mkdir(parents=True)
+    (local / "cookies.sqlite").write_text("sessions")
+    calls = []
+
+    def call(method, path, data=None, timeout=60, raw=False, headers=None):
+        calls.append((path, headers or {}))
+        return {}
+
+    monkeypatch.setattr(a.hub, "call", call)
+    a._upload("p1", local)
+    [piece] = [h for p, h in calls if "/part?" in p]
+    assert int(piece["X-Bundle-Size"]) > 0
+
+
 def test_a_conflicting_upload_is_not_kept_as_the_hubs_copy(tmp_path, monkeypatch):
     a = _cached_agent(tmp_path, monkeypatch)
     a._download("p1", {"name": "p1"}, "s1")  # opens the copy of version s1

@@ -94,8 +94,9 @@ def launch_browser(
     if hub_store(request) is not None and request.state.user["role"] != "admin":
         from ...hub import army_status
 
-        # Flagged in Army (or reported from the browser): only an admin releases it.
-        if status := army_status.blocking(pm, profile):
+        # Flagged whole in Army: only an admin releases it. Closed networks only
+        # close inside the browser (details' "blocked", Container._details).
+        if status := army_status.blocks(pm, profile)[0]:
             detail = get_string("err_army_status").format(status=get_string(f"status_{status}"))
             raise HTTPException(status_code=403, detail=detail)
 

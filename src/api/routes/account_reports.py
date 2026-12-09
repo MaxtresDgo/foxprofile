@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from ...core.strings import get_string
-from ...hub import army_events
+from ...hub import army_events, army_status
 from ...hub.store import KEY_PREFIX
 from ...services.profile.accounts import AccountsLocked
 from ...services.profile.reports import ReportConflict, ReportInput, statuses_for, submit_report
@@ -84,6 +84,9 @@ def create_report(
     except OSError as e:
         raise HTTPException(503, "Could not save the account report") from e
     army_events.notify("account_reports")
+    if store:  # closes the reported network in the browser it came from
+        container = request.app.state.container
+        army_status.push_networks(container.browser_launcher, store, pm, {name})
     return receipt
 
 

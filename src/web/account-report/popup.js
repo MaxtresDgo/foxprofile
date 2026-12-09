@@ -29,7 +29,7 @@ function platformFor(url) {
   if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
   const host = parsed.hostname;
   for (const [platform, domains] of Object.entries({
-    facebook: ["facebook.com"], instagram: ["instagram.com"], tiktok: ["tiktok.com"],
+    facebook: ["facebook.com", "messenger.com"], instagram: ["instagram.com"], tiktok: ["tiktok.com"],
     x: ["x.com", "twitter.com"], gmail: ["mail.google.com", "accounts.google.com", "myaccount.google.com"],
     hotmail: ["outlook.live.com", "outlook.office.com", "outlook.office365.com", "login.live.com", "login.microsoftonline.com"]
   })) {

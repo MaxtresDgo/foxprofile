@@ -28,6 +28,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import math
 import os
 import pathlib
 import secrets
@@ -97,13 +98,46 @@ class LoginBody(BaseModel):
     password: str
 
 
+# Wrong passwords per client IP. The platform caps them per IP too, but it only ever
+# sees the hub's address: without this, one script sweeping emails through the hub
+# either locks everybody out of the hub or slips past that cap.
+# shortcut: in memory, fine for the hub's single process (like _army_used below).
+LOGIN_FAILS = 30
+LOGIN_WINDOW = 15 * 60
+_login_fails: dict[str, list[float]] = {}
+_login_lock = threading.Lock()
+
+
+def _client_ip(request: Request) -> str:
+    """Cloudflare rewrites CF-Connecting-IP on every request it forwards; a request
+    without it did not come through Cloudflare and is counted by its socket address."""
+    return request.headers.get("cf-connecting-ip") or getattr(request.client, "host", "")
+
+
 @public_router.post("/login")
 def login(body: LoginBody, request: Request) -> dict:
     """Checks the credentials with the identity platform, then opens a hub session;
     the platform's permissions decide the role on every sign-in."""
+    ip, now = _client_ip(request), time.time()
+    with _login_lock:
+        for key in [k for k, v in _login_fails.items() if now - v[-1] >= LOGIN_WINDOW]:
+            del _login_fails[key]
+        recent = [t for t in _login_fails.get(ip, []) if now - t < LOGIN_WINDOW]
+        if recent:
+            _login_fails[ip] = recent
+        if len(recent) >= LOGIN_FAILS:
+            wait = int(recent[0] + LOGIN_WINDOW - now) + 1
+            raise HTTPException(
+                status_code=429,
+                detail=get_string("err_login_wait", minutes=math.ceil(wait / 60)),
+                headers={"Retry-After": str(wait)},
+            )
     try:
         user = platform_auth.authenticate(body.email, body.password)
     except platform_auth.LoginError as e:
+        if e.status == 401:
+            with _login_lock:
+                _login_fails.setdefault(ip, []).append(time.time())
         raise HTTPException(status_code=e.status, detail=str(e)) from e
     return _sign_in(request, user)
 
@@ -259,13 +293,26 @@ async def army_statuses(request: Request) -> None:
     try:
         data = json.loads(body)
         at, items, full = float(data["at"]), list(data["estados"]), bool(data.get("full"))
-        if not all(isinstance(i, dict) and isinstance(i.get("perfil"), str) for i in items):
+        if not all(
+            isinstance(i, dict)
+            and isinstance(i.get("perfil"), str)
+            and isinstance(i.get("redes", []), list)
+            for i in items
+        ):
             raise ValueError
     except (ValueError, KeyError, TypeError) as e:
         raise HTTPException(status_code=400, detail="Invalid statuses") from e
     if not army_status.valid(body, request.headers.get("X-Army-Signature", ""), at):
         raise HTTPException(status_code=401, detail=get_string("err_army_token"))
-    army_status.save(items, full)
+    flagged = army_status.save(items, full)
+    container, bl = request.app.state.container, _launcher(request)
+    stopped = army_status.close_flagged(bl, container.hub_store, flagged)
+    if stopped:
+        logger.info("[army] flagged while open, stopped: %s", ", ".join(stopped))
+        container.event_bus.emit()
+    # The others open get their closed networks again (each push, full ones too).
+    running = bl.running_profile_names() - set(stopped)
+    army_status.push_networks(bl, container.hub_store, container.profile_manager, running)
 
 
 @public_router.post("/agent-code")
@@ -767,6 +814,8 @@ SHA_HEADER = "X-Content-SHA256"
 # (the same on its retries): a copy changed since is a conflict, not replaced.
 BASE_HEADER = "X-Base-Stamp"
 UPLOAD_HEADER = "X-Upload-Id"
+# The whole ZIP's bytes, on each piece of a chunked upload.
+SIZE_HEADER = "X-Bundle-Size"
 
 
 def _zip_meta(zip_path: str) -> dict:
@@ -923,6 +972,15 @@ def _too_big() -> str:
     return get_string("err_bundle_too_big", mb=config.HUB_MAX_BUNDLE_MB)
 
 
+def _refuse_too_big(name: str, request: Request) -> HTTPException:
+    """413, remembered in the hub copy's sync.json: remote.sync_mode then opens the
+    profile light for a while, instead of asking for the whole of it on every close."""
+    hub_dir = pathlib.Path(DATA_DIR, name)
+    hub_dir.mkdir(parents=True, exist_ok=True)
+    update_meta(str(hub_dir), hub_too_big={"ts": time.time(), "by": _user(request)["name"]})
+    return HTTPException(status_code=413, detail=_too_big())
+
+
 @router.put("/bundle/{name}/part")
 async def upload_bundle_part(name: str, request: Request, offset: int = Query(ge=0)) -> dict:
     require_profile(name, request.app.state.container.profile_manager)
@@ -932,13 +990,16 @@ async def upload_bundle_part(name: str, request: Request, offset: int = Query(ge
     size = path.stat().st_size if path.exists() else 0
     if offset > size:  # a piece went missing: the agent starts over
         raise HTTPException(status_code=416, detail=get_string("err_bundle_corrupt"))
+    declared = request.headers.get(SIZE_HEADER, "")  # agents before it send none
+    if offset == 0 and declared.isdigit() and int(declared) > MAX_BUNDLE:
+        raise _refuse_too_big(name, request)
     with open(path, "r+b" if path.exists() else "wb") as f:
         f.truncate(offset)  # a retried piece replaces what its failed try left
         f.seek(offset)
         async for chunk in request.stream():
             if f.tell() + len(chunk) > MAX_BUNDLE:
                 f.truncate(0)
-                raise HTTPException(status_code=413, detail=_too_big())
+                raise _refuse_too_big(name, request)
             f.write(chunk)
         return {"size": f.tell()}
 
@@ -970,7 +1031,7 @@ async def upload_bundle(
             with open(zip_path, "wb") as f:
                 async for chunk in request.stream():
                     if f.tell() + len(chunk) > MAX_BUNDLE:
-                        raise HTTPException(status_code=413, detail=_too_big())
+                        raise _refuse_too_big(name, request)
                     f.write(chunk)
                     digest.update(chunk)
             actual = digest.hexdigest()
@@ -1036,7 +1097,15 @@ async def upload_bundle(
         # (remote.sync_mode). Before light sync every upload was full.
         last_full = hub_meta.get("hub_full") or hub_meta.get("hub_upload") or {"ts": 0}
         full = last_full if light else {"by": by, "ts": now}
-        update_meta(hub_dir, hub_upload={"id": upload_id, "by": by, "ts": now}, hub_full=full)
+        # Uploads replace sync.json: the hub's own fields are written again. A whole
+        # upload that fits ends the light-only spell (remote.sync_mode).
+        too_big = hub_meta.get("hub_too_big") if light else None
+        update_meta(
+            hub_dir,
+            hub_upload={"id": upload_id, "by": by, "ts": now},
+            hub_full=full,
+            hub_too_big=too_big,
+        )
         await run_in_threadpool(_keep_cookies, profile, name, by)
         # The checked upload is this version's snapshot. Only a full one: the day's
         # last snapshot replaces the day's others, and a light one is not the profile.

@@ -21,6 +21,7 @@ from src.core import config
 from src.core.container import Container
 from src.core.strings import get_string
 from src.hub import platform_auth
+from src.hub import routes as hub_routes
 from src.hub.store import HubStore
 from src.services.browser.launcher import BrowserControlError
 from src.services.profile import snapshots
@@ -101,6 +102,39 @@ def test_login_checks_the_access_permission_itself(hub, monkeypatch, permisos, s
     assert r.status_code == status, r.text
     if role:
         assert r.json()["role"] == role
+
+
+def test_wrong_passwords_are_capped_per_client_ip(hub, monkeypatch):
+    """The platform only sees the hub's address, so the hub counts wrong passwords
+    per client IP itself and stops asking the platform once there are too many."""
+    client, _, _ = hub
+    asked = []
+
+    def platform(email, password):
+        asked.append(email)
+        return _platform_login(email, password)
+
+    monkeypatch.setattr(platform_auth, "authenticate", platform)
+    monkeypatch.setattr(hub_routes, "_login_fails", {})
+    login, sweeper = "/api/v1/hub/login", {"CF-Connecting-IP": "203.0.113.7"}
+    for i in range(hub_routes.LOGIN_FAILS):
+        r = client.post(
+            login, json={"email": f"u{i}@example.com", "password": "x"}, headers=sweeper
+        )
+        assert r.status_code == 401
+    # Not even the right password gets through from there, and the platform is not asked.
+    r = client.post(login, json={"email": "ana", "password": "anaanaanaana"}, headers=sweeper)
+    assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
+    assert len(asked) == hub_routes.LOGIN_FAILS
+    # Everyone else still signs in, and a missing permission is not a wrong password.
+    other = {"CF-Connecting-IP": "198.51.100.2"}
+    for _ in range(hub_routes.LOGIN_FAILS + 1):
+        r = client.post(
+            login, json={"email": "eve@example.com", "password": "eve-pass"}, headers=other
+        )
+        assert r.status_code == 403
+    r = client.post(login, json={"email": "ana", "password": "anaanaanaana"}, headers=other)
+    assert r.status_code == 200
 
 
 def _zip(name, files):
@@ -990,6 +1024,44 @@ def test_light_sync_moves_the_sessions_and_backs_up_the_whole_profile(hub, tmp_p
     assert launch() == ("light", True)
 
 
+def test_a_profile_too_big_whole_opens_light_for_a_while(hub, tmp_path, monkeypatch):
+    """Over HUB_MAX_BUNDLE_MB it is refused at its first piece, and the hub remembers:
+    its opens go light, even with HUB_SYNC=full, until a whole upload is due again."""
+    from src.hub import routes as hub_routes
+
+    client, container, _ = hub
+    monkeypatch.setattr(config, "HUB_SYNC", "full")
+    bl = container.browser_launcher
+    ana = _login(client, "ana", "anaanaanaana")
+    client.post("/api/v1/profiles", json={"name": "shop-01"}, headers=ana)
+    bl.touch("ana", set())
+    data = pathlib.Path("camoufox_data/shop-01")
+    put = "/api/v1/hub/bundle/shop-01"
+
+    def launch():
+        client.post("/api/v1/hub/release/shop-01", headers=ana)
+        r = client.post("/api/v1/browser/shop-01/launch?wait=false", headers=ana)
+        assert r.status_code == 202, r.text
+        cmd = bl.next_command("ana")
+        return cmd.get("sync"), cmd.get("full")
+
+    assert launch() == (None, None)
+    monkeypatch.setattr(hub_routes, "MAX_BUNDLE", 1000)
+    big = {**ana, "X-Bundle-Size": "5000"}
+    assert client.put(put + "/part?offset=0", content=b"x", headers=big).status_code == 413
+    assert read_meta(str(data))["hub_too_big"]["by"] == "ana"
+    # Its light bundle goes in and the hub keeps remembering.
+    r = client.put(put, content=_light_zip("shop-01", tmp_path, "sid"), headers=ana)
+    assert r.status_code == 200, r.text
+    assert launch() == ("light", False)
+    # HUB_FULL_DAYS later it is asked for whole again; a whole one that fits ends it.
+    update_meta(str(data), hub_too_big={"ts": time.time() - config.HUB_FULL_DAYS * 86400})
+    assert launch() == (None, None)
+    r = client.put(put, content=_zip("shop-01", {"data/a": b"x"}), headers=ana)
+    assert r.status_code == 200, r.text
+    assert read_meta(str(data)).get("hub_too_big") is None
+
+
 def test_a_versions_details_name_its_facebook_session_only_with_xs(tmp_path):
     from src.hub import conflicts
 
@@ -1004,3 +1076,40 @@ def test_a_versions_details_name_its_facebook_session_only_with_xs(tmp_path):
     assert seen["tabs"] == ["https://www.facebook.com/groups/1"]
     pack_cookies(str(tmp_path), json.dumps(fb[:1]))  # c_user without xs: logged out
     assert conflicts.details(str(tmp_path))["facebook"] == ""
+
+
+def test_renaming_and_deleting_tell_army(hub, monkeypatch):
+    """Army keeps status, accounts and history by name: a rename or delete made here must
+    reach it, or a new profile of the old name inherits them."""
+    from src.hub import army_events
+
+    client, _, admin = hub
+    sent = []
+    monkeypatch.setattr(config, "ARMY_SECRET", ARMY_SECRET)
+    monkeypatch.setattr(config, "ARMY_WEBHOOK_URLS", ["https://army.example.com/eventos"])
+    monkeypatch.setattr(army_events, "_post", lambda url, body: sent.append(json.loads(body)))
+    monkeypatch.setattr(army_events.threading, "Thread", _InlineThread)
+    client.post("/api/v1/profiles", json={"name": "shop-01"}, headers=admin)
+
+    assert client.patch("/api/v1/profiles/shop-01", json={"proxy": ""}, headers=admin).is_success
+    assert sent == []  # nothing renamed, nothing to tell
+    r = client.patch("/api/v1/profiles/shop-01", json={"name": "shop 02"}, headers=admin)
+    assert r.status_code == 200
+    [body] = sent
+    assert body["evento"] == "renamed" and body["datos"] == ["shop-01", "shop 02"]
+    message = f"renamed.{body['at']}\nshop-01\nshop 02".encode()
+    assert body["firma"] == hmac.new(ARMY_SECRET.encode(), message, hashlib.sha256).hexdigest()
+
+    assert client.delete("/api/v1/profiles/shop 02", headers=admin).status_code == 200
+    body = sent[1]
+    assert body["evento"] == "deleted" and body["datos"] == ["shop 02"]
+    message = f"deleted.{body['at']}\nshop 02".encode()
+    assert body["firma"] == hmac.new(ARMY_SECRET.encode(), message, hashlib.sha256).hexdigest()
+
+
+class _InlineThread:
+    def __init__(self, target, args=(), daemon=None):
+        self._run = lambda: target(*args)
+
+    def start(self):
+        self._run()

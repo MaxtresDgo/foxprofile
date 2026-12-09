@@ -96,6 +96,8 @@ def current(name: str, proxy: str = "", os_type: str = "") -> dict:
         "report_accounts": data.get("report_accounts") or [],
         "report_statuses": data.get("report_statuses") or [],
         "report": data.get("report"),
+        # {platform: status}: the networks closed for whoever opens it (netblock.py).
+        "blocked": data.get("blocked") or {},
         "proxy": _proxy_kind(proxy),
         "os": os_type,
         "started": time.strftime("%Y-%m-%d %H:%M:%S"),
